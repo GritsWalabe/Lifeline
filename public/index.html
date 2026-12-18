@@ -141,6 +141,8 @@ textarea.grow.capped{overflow-y:auto}
 .era-lab span{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .era-lab small{font-family:var(--f-mono);font-weight:500;font-size:10px;opacity:.8;flex:none}
 .era-lab:hover{filter:brightness(1.08)}
+.era-lab{cursor:grab;touch-action:pan-x}
+.era-lab.era-dragging{cursor:grabbing;z-index:30;box-shadow:0 6px 18px rgba(0,0,0,.35);opacity:.92}
 .ov-era{position:absolute;top:0;bottom:0;opacity:.28;pointer-events:none}
 .chip.era i{border-radius:2px;width:12px}
 .chip-sep{width:1px;background:var(--line);margin-inline:4px;align-self:stretch}
@@ -548,7 +550,7 @@ body.readonly #personName{pointer-events:none}
         </div>
         <div id="rowOrderWrap" hidden>
           <h3 style="margin-top:8px">Row order</h3>
-          <p class="hint">Eras of the same color share a row. Move a group up to put it nearer the top of the timeline; groups lower in this list go underneath, filling gaps where there's room.</p>
+          <p class="hint">You can also drag an era's name bar up or down right on the timeline. Eras of the same color move together. Move a group up to put it nearer the top; groups lower in this list go underneath, filling gaps where there's room.</p>
           <div class="era-list" id="rowOrder"></div>
           <div class="btns" style="margin-top:8px"><button type="button" class="btn sm" id="rowAuto">Back to automatic</button><span class="hint" id="rowMode"></span></div>
         </div>
@@ -1597,7 +1599,41 @@ function restoreMagnify(){
   });
 }
 let drag=null, justDragged=false;
-wrapEl.addEventListener("pointerdown",e=>{ if(e.pointerType!=="mouse"||e.button!==0) return; drag={x:e.clientX,s:wrapEl.scrollLeft,moved:false,sel:selMode,add:e.shiftKey||e.ctrlKey||e.metaKey}; });
+/* Drag an era's name bar up or down to change which row its color group sits on */
+let eraDrag=null;
+function moveEraGroupToRow(id,target){
+  const era=state.eras.find(x=>x.id===id); if(!era) return;
+  const rowOf=g=>Math.min(...g.eras.map(x=>x._row??0));
+  const gs=eraGroupOrder().sort((a,b)=>rowOf(a)-rowOf(b)||a.first-b.first);
+  const key=String(era.color||"").toUpperCase(), g=gs.find(x=>x.key===key), from=rowOf(g);
+  const rest=gs.filter(x=>x!==g);
+  const at=rest.filter(x=> target>from ? rowOf(x)<=target : rowOf(x)<target).length;
+  rest.splice(at,0,g);
+  rest.forEach((x,n)=>x.eras.forEach(er=>er.level=n));
+  if(!state.sample) save(); render(); renderEraList();
+}
+wrapEl.addEventListener("pointerdown",e=>{
+  const lab=e.target.closest(".era-lab"); if(!lab||e.button!==0) return;
+  e.stopPropagation();
+  eraDrag={id:lab.dataset.era, el:lab, y:e.clientY, dy:0, moved:false};
+  try{ lab.setPointerCapture(e.pointerId); }catch(_){}
+},true);
+window.addEventListener("pointermove",e=>{
+  if(!eraDrag) return;
+  eraDrag.dy=e.clientY-eraDrag.y;
+  if(Math.abs(eraDrag.dy)>6) eraDrag.moved=true;
+  if(eraDrag.moved){ e.preventDefault(); eraDrag.el.style.transform=`translateY(${eraDrag.dy}px)`; eraDrag.el.classList.add("era-dragging"); }
+});
+window.addEventListener("pointerup",()=>{
+  if(!eraDrag) return; const d=eraDrag; eraDrag=null;
+  d.el.style.transform=""; d.el.classList.remove("era-dragging");
+  if(!d.moved) return;
+  justDragged=true; setTimeout(()=>justDragged=false,0);
+  const era=state.eras.find(x=>x.id===d.id); if(!era) return;
+  const target=Math.max(0,(era._row??0)+Math.round(d.dy/26));
+  if(target!==(era._row??0)) moveEraGroupToRow(d.id,target);
+});
+wrapEl.addEventListener("pointerdown",e=>{ if(eraDrag) return; if(e.pointerType!=="mouse"||e.button!==0) return; drag={x:e.clientX,s:wrapEl.scrollLeft,moved:false,sel:selMode,add:e.shiftKey||e.ctrlKey||e.metaKey}; });
 window.addEventListener("pointermove",e=>{
   if(!drag) return; const dx=e.clientX-drag.x;
   if(drag.sel){ // sweep across time to select
