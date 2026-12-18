@@ -1717,7 +1717,7 @@ function setSelMode(on){
   selMode=on; if(!on) selected.clear();
   $("selBar").hidden=!on; $("selBtn").setAttribute("aria-pressed",on);
   wrapEl.classList.toggle("selecting",on);
-  $("selHint").textContent = matchMedia("(hover: none)").matches ? "Tap events to select them, or use dates." : "Click events, or drag across the timeline to select a stretch of time. Hold Shift to add to the selection.";
+  $("selHint").textContent = matchMedia("(hover: none)").matches ? "Tap events or a color chip to select them, or use dates." : "Click events, drag across the timeline, or click a color or category chip above to select that whole group.";
   if(on) closeDetail();
   refreshSel(); renderSwitcher();
 }
@@ -2105,6 +2105,14 @@ $("chips").addEventListener("click",ev=>{ const c=ev.target.closest(".chip"); if
   if(c.id==="addEraChip"){ openDrawer("eras"); $("eName").focus(); return; }
   if(c.id==="nameColorsChip"){ openColorDlg(); return; }
   if(c.id==="showAllChip"){ hiddenColors.clear(); filters=new Set(CATS.map(x=>x[0])); render(); return; }
+  // In Select mode, a color or category chip selects (or unselects) every event in that group
+  if(selMode && (c.dataset.color!==undefined || c.dataset.cat)){
+    const inGroup=e=> c.dataset.color!==undefined ? (e.color||"")===c.dataset.color : e.cat===c.dataset.cat;
+    const ids=state.entries.filter(inGroup).map(e=>e.id), all=ids.length&&ids.every(id=>selected.has(id));
+    ids.forEach(id=> all ? selected.delete(id) : selected.add(id));
+    refreshSel(); toast(`${all?"Unselected":"Selected"} ${ids.length} event${ids.length===1?"":"s"} in ${c.dataset.color!==undefined?`“${colorLabel(c.dataset.color)}”`:CAT_LABEL[c.dataset.cat]}`);
+    return;
+  }
   const key=c.dataset.color!==undefined?"c:"+c.dataset.color:c.dataset.cat?"k:"+c.dataset.cat:"";
   const quick=key && chipClick.key===key && Date.now()-chipClick.t<450; chipClick={key,t:Date.now()};
   if(quick){ // double-click: show only this color or category
