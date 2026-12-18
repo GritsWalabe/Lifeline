@@ -343,6 +343,8 @@ body.readonly #personName{pointer-events:none}
 .vs .d{font-family:var(--f-mono);font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
 .vs .sub{grid-column:1/-1;font-size:12px;color:var(--muted)}
 .crow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center}
+.crow .sw.nopick{cursor:default}
+.crow.none-row{padding-top:8px;border-top:1px dashed var(--line)}
 .crow input[type=color]{width:44px;height:38px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--surface);cursor:pointer}
 .crow input[type=text]{text-transform:none;letter-spacing:0;font-weight:400}
 .crow .n{font-family:var(--f-mono);font-size:12px;color:var(--muted);white-space:nowrap}
@@ -420,6 +422,15 @@ body.readonly #personName{pointer-events:none}
       <button class="btn sm" id="selNone">Clear</button>
     </span>
     <span class="sp"></span>
+    <span style="position:relative">
+      <button class="btn" id="selColor" disabled aria-haspopup="true">Set color…</button>
+      <div class="tl-menu" id="selColorPop" hidden style="padding:12px;gap:10px;right:0;left:auto;width:min(330px,calc(100vw - 32px))">
+        <b style="min-width:0;font-size:15px">Color for the selected events</b>
+        <div class="swatches" id="scolSw"></div>
+        <label>Group name (optional)<input type="text" id="scolName" maxlength="60" placeholder="Facebook posts"></label>
+        <div class="btns"><button class="btn primary" id="scolApply" type="button">Apply</button><button class="btn" id="scolCancel" type="button">Cancel</button></div>
+      </div>
+    </span>
     <select id="selMove" aria-label="Move selected events to another timeline" hidden></select>
     <button class="btn danger" id="selDel" disabled>Delete</button>
     <button class="btn primary" id="selDone">Done</button>
@@ -1621,15 +1632,32 @@ function openColorDlg(){
   if(mode==="shared") return;
   const cc={}; state.entries.forEach(e=>{ if(e.color) cc[e.color]=(cc[e.color]||0)+1; });
   const cols=Object.keys(cc).sort((a,b)=>cc[b]-cc[a]);
-  if(!cols.length){ toast("No events have a color yet."); return; }
+  const none=state.entries.filter(e=>!e.color).length;
+  if(!cols.length && !none){ toast("Add some events first."); return; }
   $("colorRows").innerHTML=cols.map((c,i)=>`<div class="crow" data-c="${c}">
       <input type="color" value="${c}" aria-label="Color for group ${i+1}">
       <input type="text" maxlength="60" value="${esc((state.colorNames||{})[c]||"")}" placeholder="${esc(colorLabel(c))}" aria-label="Name for this color">
-      <span class="n">${cc[c]} event${cc[c]===1?"":"s"}</span></div>`).join("");
+      <span class="n">${cc[c]} event${cc[c]===1?"":"s"}</span></div>`).join("")
+    + (none ? `<div class="crow none-row" data-c="">
+      <span class="sw none nopick" id="noneSw" title="These events have no color. Pick one to give all of them a color." style="width:44px;height:38px"></span>
+      <input type="text" maxlength="60" value="" placeholder="No color: pick a color to give all of these one" aria-label="Name for the events with no color">
+      <span class="n">${none} event${none===1?"":"s"}</span>
+      <div class="swatches" style="grid-column:1/-1">${BOX_COLORS.map(([c,n])=>`<button type="button" class="sw" data-c="${c}" style="--sc:${c}" aria-label="${n}" title="${esc(colorLabel(c))}"></button>`).join("")}<input type="color" id="noneCustom" value="#FDE68A" aria-label="Pick any color"></div>
+    </div>` : "");
   $("colorDlg").hidden=false; lock();
   setTimeout(()=>{ const f=$("colorRows").querySelector('input[type=text]'); if(f){ f.focus(); f.select(); } },30);
 }
 function closeColorDlg(){ $("colorDlg").hidden=true; unlockIfClear(); }
+// Picking a color in the "No color" row
+function pickNoneColor(c){
+  const row=$("colorRows").querySelector(".none-row"); if(!row) return;
+  row.dataset.pick=c;
+  const sw=row.querySelector("#noneSw"); sw.classList.remove("none"); sw.style.background=c; sw.style.border="1px solid var(--line)";
+  row.querySelectorAll(".swatches .sw").forEach(b=>b.setAttribute("aria-pressed",b.dataset.c===c));
+  const t=row.querySelector('input[type=text]'); if(!t.value.trim()) t.value=(state.colorNames||{})[c]||""; t.placeholder="Name this group, e.g. Facebook posts"; t.focus();
+}
+$("colorRows").addEventListener("click",e=>{ const b=e.target.closest(".none-row .swatches .sw"); if(b) pickNoneColor(b.dataset.c); });
+$("colorRows").addEventListener("change",e=>{ if(e.target.id==="noneCustom") pickNoneColor(normColor(e.target.value)); });
 $("colorCancel").addEventListener("click",closeColorDlg);
 $("colorDlg").addEventListener("click",e=>{ if(e.target===$("colorDlg")) closeColorDlg(); });
 $("colorDlg").addEventListener("keydown",e=>{ if(e.key==="Escape"){ e.stopPropagation(); closeColorDlg(); } });
@@ -1637,7 +1665,15 @@ $("colorForm").addEventListener("submit",e=>{
   e.preventDefault();
   if(!state.colorNames) state.colorNames={};
   const names={...state.colorNames}, remap={};
-  $("colorRows").querySelectorAll(".crow").forEach(r=>{
+  let colored=0;
+  const noneRow=$("colorRows").querySelector(".none-row");
+  if(noneRow && noneRow.dataset.pick){
+    const c=noneRow.dataset.pick, nm=noneRow.querySelector('input[type=text]').value.trim();
+    state.entries.forEach(ev=>{ if(!ev.color){ ev.color=c; colored++; } });
+    if(nm) names[c]=nm;
+    hiddenColors.delete("");
+  }
+  $("colorRows").querySelectorAll(".crow:not(.none-row)").forEach(r=>{
     const old=r.dataset.c, now=normColor(r.querySelector('input[type=color]').value)||old, nm=r.querySelector('input[type=text]').value.trim();
     if(now!==old){ remap[old]=now; delete names[old]; }
     if(nm) names[now]=nm; else delete names[now];
@@ -1648,8 +1684,32 @@ $("colorForm").addEventListener("submit",e=>{
   }
   state.colorNames=names;
   save(); render(); renderFSwatches(); closeColorDlg();
-  toast("Color names saved");
+  toast(colored ? `Colored ${colored} event${colored===1?"":"s"} and saved the names` : "Color names saved");
 });
+
+/* Set color on the selected events */
+let scolPick="";
+function renderScol(){
+  $("scolSw").innerHTML=`<button type="button" class="sw none" data-c="" aria-pressed="${!scolPick}" aria-label="No color" title="Remove color"></button>`
+    + BOX_COLORS.map(([c,n])=>`<button type="button" class="sw" data-c="${c}" style="--sc:${c}" aria-pressed="${c===scolPick}" aria-label="${n}" title="${esc(colorLabel(c))}"></button>`).join("")
+    + `<input type="color" id="scolCustom" value="${scolPick||"#FDE68A"}" aria-label="Pick any color">`;
+}
+function pickScol(c){ scolPick=c; renderScol(); $("scolName").value=c?((state.colorNames||{})[c]||""):""; $("scolName").disabled=!c; }
+document.addEventListener("click",e=>{ if(!$("selColorPop").hidden && !e.target.closest("#selColorPop") && e.target.id!=="selColor") $("selColorPop").hidden=true; });
+document.addEventListener("click",e=>{
+  if(e.target.id==="selColor"){ const p=$("selColorPop"); p.hidden=!p.hidden; if(!p.hidden){ pickScol(""); } return; }
+  const b=e.target.closest("#scolSw .sw"); if(b) pickScol(b.dataset.c);
+  if(e.target.id==="scolCancel") $("selColorPop").hidden=true;
+  if(e.target.id==="scolApply"){
+    const ids=new Set(selected); let n=0;
+    state.entries.forEach(ev=>{ if(ids.has(ev.id)){ ev.color=scolPick||""; n++; } });
+    if(scolPick){ if(!state.colorNames) state.colorNames={}; const nm=$("scolName").value.trim(); if(nm) state.colorNames[scolPick]=nm; }
+    $("selColorPop").hidden=true;
+    if(!state.sample) save(); render(); refreshSel(); renderFSwatches();
+    toast(scolPick ? `Colored ${n} event${n===1?"":"s"}${$("scolName").value.trim()?` “${$("scolName").value.trim()}”`:""}` : `Removed the color from ${n} event${n===1?"":"s"}`);
+  }
+});
+document.addEventListener("change",e=>{ if(e.target.id==="scolCustom") pickScol(normColor(e.target.value)); });
 
 /* ---------- Select several events ---------- */
 let selMode=false; const selected=new Set();
@@ -1669,7 +1729,7 @@ function refreshSel(){
   const n=selected.size, hidden=[...selected].filter(id=>!visible.some(v=>v.id===id)).length;
   $("selCount").textContent=`${n} selected`;
   $("selDel").disabled=!n; armReset($("selDel"),`Delete${n?" "+n:""}`);
-  $("selMove").disabled=!n;
+  $("selMove").disabled=!n; $("selColor").disabled=!n; if(!n) $("selColorPop").hidden=true;
   if(hidden) $("selCount").textContent+=` (${hidden} hidden by filters)`;
 }
 $("selBtn").addEventListener("click",()=>{ if(mode==="shared") return; setSelMode(!selMode); });
