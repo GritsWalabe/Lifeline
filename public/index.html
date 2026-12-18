@@ -544,7 +544,9 @@ body.readonly #personName{pointer-events:none}
         <p>Excel (.xlsx, .xls) or CSV. One row per event, with a header row. Columns are matched automatically and you can change the matching below.</p>
         <label class="drop" id="sheetDrop"><input type="file" id="sheetFile" accept=".xlsx,.xls,.csv,.tsv,.ods"><span><strong>Choose a file</strong> or drop it here</span></label>
         <p class="hint">Suggested columns: <code>Date</code> <code>End date</code> (optional, for trips and other multi-day events) <code>Title</code> <code>Description</code> <code>Category</code> <code>Place</code> <code>Photos</code> (links to pictures; several in one cell is fine). Dates like 2005, 3/2005, 3/14/2005, March 2005 or 2005-03-14 all work.</p>
+        <p class="hint"><b>Eras:</b> a file with the columns <code>Name</code> <code>Start</code> <code>End</code> <code>Color</code> is added as eras instead of events. Leave End blank for an era that's still going.</p>
         <div id="sheetResult" class="stack" hidden>
+          <div id="sheetEventParts" class="stack">
           <div class="card" id="sheetColorAll">
             <h3>Box color for this file</h3>
             <p>Every event from this file gets this background, so the whole group stands out on the timeline. Pick a different color for each file you import.</p>
@@ -554,6 +556,7 @@ body.readonly #personName{pointer-events:none}
           </div>
           <span class="flabel">Match columns</span>
           <div class="map" id="sheetMap"></div>
+          </div>
           <div class="preview" id="sheetPreview"></div>
           <div id="sheetMsg" class="hint"></div>
           <button class="btn primary" id="sheetImport">Add rows</button>
@@ -657,7 +660,7 @@ body.readonly #personName{pointer-events:none}
         <div class="card">
           <h3>Back up your events</h3>
           <p>Download your events as a spreadsheet file you can open in Excel or Google Sheets, or re-import later. Photos aren't included.</p>
-          <div class="btns"><button class="btn" id="dlCsv">Download CSV</button><button class="btn" id="copyCsv">Copy as CSV</button></div>
+          <div class="btns"><button class="btn" id="dlCsv">Download CSV</button><button class="btn" id="copyCsv">Copy as CSV</button><button class="btn" id="dlEras">Download eras</button></div>
         </div>
         <div class="card">
           <h3>Your account</h3>
@@ -1311,6 +1314,16 @@ function csvText(){
   const rows=[["Date","End date","Title","Description","Category","Place","Color"]].concat([...state.entries].sort((a,b)=>sortKey(a.date).localeCompare(sortKey(b.date))).map(e=>[e.date,e.end||"",e.title,e.desc,CAT_LABEL[e.cat],e.place,e.color?(state.colorNames&&state.colorNames[e.color])||e.color:""]));
   return rows.map(r=>r.map(q).join(",")).join("\n");
 }
+function erasCsv(){
+  const q=s=>`"${String(s??"").replace(/"/g,'""')}"`;
+  return [["Name","Start","End","Color"],...sortedEras().map(e=>[e.name,e.start,e.end||"",e.color])].map(r=>r.map(q).join(",")).join("\n");
+}
+$("dlEras").addEventListener("click",()=>{
+  if(!state.eras.length){ toast("This timeline has no eras yet."); return; }
+  const blob=new Blob(["\ufeff"+erasCsv()],{type:"text/csv"}), a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download=`${(state.name||"lifeline").replace(/[^\w\- ]+/g,"").trim()||"lifeline"} eras.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+});
 $("dlCsv").addEventListener("click",()=>{
   const blob=new Blob(["\ufeff"+csvText()],{type:"text/csv"});
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
@@ -2165,7 +2178,38 @@ function sheetRowsToEntries(){
   });
   return {out,bad};
 }
+/* An eras file (Name, Start, End, Color) is added as eras, not events */
+function eraMonth(v){ const d=parseDate(v); return d ? d.slice(0,7) : null; }
+function sheetEras(){
+  const h=sheet.headers.map(x=>x.toLowerCase().trim());
+  const col=re=>h.findIndex(x=>re.test(x));
+  const ni=col(/^(era|era name|name)$/), si=col(/^(start|from|began|start date)/), ei=col(/^(end|to|until|end date)/), ci=col(/^colou?r/);
+  const out=[], bad=[];
+  sheet.rows.forEach((r,i)=>{
+    const name=String(r[ni]??"").trim(); if(!name) return;
+    const start=eraMonth(r[si]), endRaw=String(r[ei]??"").trim(), end=endRaw?eraMonth(endRaw):"";
+    if(!start || end===null){ bad.push({row:i+2,name}); return; }
+    const cRaw=String(ci>=0?r[ci]??"":"").trim();
+    const color=normColor(cRaw)||COLOR_WORDS[cRaw.toLowerCase()]||"";
+    out.push({name:name.slice(0,60),start,end,color});
+  });
+  return {out,bad};
+}
+function isErasFile(){
+  const h=sheet.headers.map(x=>x.toLowerCase().trim());
+  return h.some(x=>/^(era|era name|name)$/.test(x)) && h.some(x=>/^(start|from|start date)/.test(x)) && !h.some(x=>/^(title|post|event|what happened|date)$/.test(x));
+}
+function renderSheetEras(){
+  const {out,bad}=sheetEras(), have=new Set(state.eras.map(e=>e.name.toLowerCase()+"|"+e.start));
+  const fresh=out.filter(e=>!have.has(e.name.toLowerCase()+"|"+e.start));
+  $("sheetPreview").innerHTML=out.map(e=>`<div><span class="d">${esc(fmtSpan(e))}</span><span class="t">${e.color?`<span class="ctag" style="--bx:${e.color};--bt:${textOn(e.color)}">${esc(e.name)}</span>`:esc(e.name)}${have.has(e.name.toLowerCase()+"|"+e.start)?" (already added)":""}</span></div>`).join("")
+    + bad.map(b=>`<div class="bad"><span class="d">Row ${b.row}</span><span class="t">Can't read the dates for “${esc(b.name)}”</span></div>`).join("");
+  $("sheetMsg").textContent=`This is an eras file: ${fresh.length} era${fresh.length===1?"":"s"} to add${out.length-fresh.length?`, ${out.length-fresh.length} already on this timeline`:""}${bad.length?`, ${bad.length} skipped because the dates couldn't be read`:""}.`;
+  $("sheetImport").textContent=`Add ${fresh.length} era${fresh.length===1?"":"s"}`; $("sheetImport").disabled=!fresh.length;
+}
 function renderSheet(){
+  $("sheetEventParts").hidden=!!sheet.eraMode;
+  if(sheet.eraMode) return renderSheetEras();
   const ORDER=["date","end","title","desc","cat","place","color","photos"];
   $("sheetMap").innerHTML = [...FIELDS].sort((a,b)=>ORDER.indexOf(a[0])-ORDER.indexOf(b[0])).filter(([k])=>k!=="color").map(([k,l])=>`<label>${l}<select data-f="${k}" id="map-${k}"><option value="">(none)</option>${sheet.headers.map((h,i)=>`<option value="${i}" ${String(sheet.map[k])===String(i)?"selected":""}>${esc(h||"Column "+(i+1))}</option>`).join("")}</select></label>`).join("");
   const hasCol=sheet.map.color!=null && sheet.map.color!=="";
@@ -2201,6 +2245,15 @@ $("scName").addEventListener("input",()=>{ $("scName").dataset.auto=""; });
 $("scName").addEventListener("input",()=>renderSheet());
 $("scFile").addEventListener("change",e=>{ sheetAll.useFile=e.target.checked; renderSheet(); });
 $("sheetImport").addEventListener("click",()=>{
+  if(sheet.eraMode){
+    const {out}=sheetEras(), have=new Set(state.eras.map(e=>e.name.toLowerCase()+"|"+e.start));
+    const fresh=out.filter(e=>!have.has(e.name.toLowerCase()+"|"+e.start));
+    dropSample();
+    fresh.forEach(e=>state.eras.push({id:uid(),...e,color:e.color||nextColor()}));
+    save(); render(); renderEraList(); $("sheetResult").hidden=true;
+    toast(`Added ${fresh.length} era${fresh.length===1?"":"s"}`);
+    return;
+  }
   const {out}=sheetRowsToEntries();
   const jobs=[];
   dropSample();
@@ -2286,7 +2339,7 @@ wireDrop("sheetDrop","sheetFile",async f=>{
       if(best>=0 && bestN>=Math.max(1,sheet.rows.length*0.2)){ sheet.map.photos=best; used.add(best); }
     }
     if(sheet.map.title==null){ const i=sheet.headers.findIndex((h,i)=>!used.has(i)&&i!==sheet.map.date); if(i>=0) sheet.map.title=i; }
-    sheet.fileName=f.name;
+    sheet.fileName=f.name; sheet.eraMode=isErasFile();
     sheetAll={color:"",useFile:sheet.map.color!=null}; $("scName").value=""; $("scName").dataset.auto="1";
     $("sheetResult").hidden=false; renderSheet();
   }catch(err){ $("sheetResult").hidden=false; $("sheetMap").innerHTML=""; $("sheetPreview").innerHTML=""; $("sheetImport").disabled=true; $("sheetMsg").innerHTML=`<span class="msg err" style="display:block">${esc(err.message)}</span>`; }
