@@ -546,6 +546,12 @@ body.readonly #personName{pointer-events:none}
           <button class="btn primary" type="submit" id="eSubmit">Add era</button>
           <button class="btn" type="button" id="eCancel" hidden>Cancel edit</button>
         </div>
+        <div id="rowOrderWrap" hidden>
+          <h3 style="margin-top:8px">Row order</h3>
+          <p class="hint">Eras of the same color share a row. Move a group up to put it nearer the top of the timeline; groups lower in this list go underneath, filling gaps where there's room.</p>
+          <div class="era-list" id="rowOrder"></div>
+          <div class="btns" style="margin-top:8px"><button type="button" class="btn sm" id="rowAuto">Back to automatic</button><span class="hint" id="rowMode"></span></div>
+        </div>
         <h3 style="margin-top:8px">Your eras</h3>
         <div class="era-list" id="eraList"></div>
       </form>
@@ -984,7 +990,7 @@ function loadPending(){ try{ pending=new Set(JSON.parse(localStorage.getItem(pen
 function savePending(){ if(!cloud.uid) return; try{ localStorage.setItem(pendingKey(), JSON.stringify([...pending])); }catch(e){} }
 const KEEP_FIELDS=["id","date","end","title","desc","cat","place","src","fbts","photos","videos","imp","color"];
 function slim(e){ const o={}; for(const k of KEEP_FIELDS) if(e[k]!=null && e[k]!=="" && !(Array.isArray(e[k])&&!e[k].length)) o[k]=e[k]; return o; }
-function docOut(){ return {name:state.name||"", colorNames:state.colorNames||{}, entries:state.entries.map(slim), eras:(state.eras||[]).map(({id,name,start,end,color})=>({id,name,start,end:end||"",color}))}; }
+function docOut(){ return {name:state.name||"", colorNames:state.colorNames||{}, entries:state.entries.map(slim), eras:(state.eras||[]).map(({id,name,start,end,color,level})=>({id,name,start,end:end||"",color,...(level!=null?{level}:{})}))}; }
 function fixEntry(e){ return CAT_LABEL[e.cat] ? e : {...e, cat:"other"}; }
 function docIn(d){ return {name:d.name||"", entries:Array.isArray(d.entries)?d.entries.filter(e=>e&&typeof e.date==="string"&&/^\d{4}/.test(e.date)).map(fixEntry):[], eras:Array.isArray(d.eras)?d.eras:[], colorNames:(d.colorNames&&typeof d.colorNames==="object")?{...d.colorNames}:{}, sample:false}; }
 
@@ -1463,15 +1469,24 @@ function layoutTrack(keepTime){
         e._lw=lw; e._showDate = lw >= textW + dateWidth(fmtSpan(e)) + 6;
         return [a,a+lw];
       });
-      units.push({eras:ln, iv, first:eraStart(ln[0])});
+      units.push({eras:ln, iv, first:eraStart(ln[0]), key:String(ln[0].color||"").toUpperCase()});
     });
   }
   const eraRows=[];
-  units.sort((p,q)=>p.first-q.first).forEach(u=>{
-    let r=eraRows.findIndex(row=>u.iv.every(([a,b])=>row.every(([p,q])=>a>=q+4||b<=p-4)));
-    if(r<0){ r=eraRows.length; eraRows.push([]); }
-    eraRows[r].push(...u.iv); u.eras.forEach(e=>{ e._row=r; });
-  });
+  const fits=(row,u)=>u.iv.every(([a,b])=>row.every(([p,q])=>a>=q+4||b<=p-4));
+  const place=(u,minRow)=>{ let r=eraRows.findIndex((row,i)=>i>=minRow&&fits(row,u)); if(r<0){ r=Math.max(eraRows.length,minRow); while(eraRows.length<=r) eraRows.push([]); } eraRows[r].push(...u.iv); u.eras.forEach(e=>{ e._row=r; }); return r; };
+  if(eras.some(e=>e.level!=null)){
+    // Row order set by the person: groups go top to bottom in that order. A group never sits above
+    // one that comes before it, but may share that group's row where there's room.
+    let minRow=0;
+    eraGroupOrder().forEach(g=>{
+      const us=units.filter(u=>u.key===g.key).sort((p,q)=>p.first-q.first);
+      let first=null; us.forEach(u=>{ const r=place(u,first==null?minRow:first); if(first==null) first=r; });
+      if(first!=null) minRow=first;
+    });
+  } else {
+    units.sort((p,q)=>p.first-q.first).forEach(u=>place(u,0));
+  }
   const ER=eraRows.length, ERH=26, ETOP=10, ERAH = ER ? ETOP+ER*ERH+6 : 0, PAD=(narrow?52:70)+ERAH;
   const W=Math.round(2*M+span*ppy), axisY=PAD+CH+(L-1)*PITCH+GAP, H=2*axisY-ERAH;
   geo={y0,y1,M,W,H,axisY,CW,ppy};
@@ -1918,7 +1933,32 @@ $("eSwatches").addEventListener("click",e=>{ const b=e.target.closest(".sw"); if
 $("eSwatches").addEventListener("input",e=>{ if(e.target.id==="eCustom"){ eraColor=e.target.value.toUpperCase(); $("eSwatches").querySelectorAll(".sw").forEach(s=>s.setAttribute("aria-pressed","false")); e.target.style.outline="2px solid var(--ink)"; } });
 function nextColor(){ const used=new Set(state.eras.map(e=>e.color)); return ERA_COLORS.find(c=>!used.has(c))||ERA_COLORS[state.eras.length%ERA_COLORS.length]; }
 function eraMsg(t,err){ const el=$("eraMsg"); el.hidden=!t; el.className=err?"msg err":"msg"; el.textContent=t||""; }
+/* Row order: color groups of eras, top to bottom */
+function eraGroupOrder(){
+  const m=new Map();
+  (state.eras||[]).forEach(e=>{ const k=String(e.color||"").toUpperCase(); if(!m.has(k)) m.set(k,{key:k,color:e.color,eras:[],level:null,first:Infinity}); const g=m.get(k); g.eras.push(e); if(e.level!=null) g.level=g.level==null?e.level:Math.min(g.level,e.level); g.first=Math.min(g.first,eraStart(e)); });
+  return [...m.values()].sort((a,b)=> (a.level==null)-(b.level==null) || (a.level??0)-(b.level??0) || a.first-b.first);
+}
+function renderRowOrder(){
+  const gs=eraGroupOrder(), custom=(state.eras||[]).some(e=>e.level!=null);
+  $("rowOrderWrap").hidden=gs.length<2;
+  $("rowAuto").hidden=!custom;
+  $("rowMode").textContent=custom?"":"Automatic: earliest groups first. Use the arrows to choose your own order.";
+  $("rowOrder").innerHTML=gs.map((g,i)=>{ const names=[...g.eras].sort((a,b)=>eraStart(a)-eraStart(b)).map(e=>e.name); const label=(state.colorNames&&state.colorNames[g.key])||names.slice(0,3).join(", ")+(names.length>3?` +${names.length-3} more`:"");
+    return `<div class="era-row" style="--ec:${g.color};--et:${textOn(g.color)}"><i></i><span><b>${i+1}. ${esc(label)}</b><span class="d">${g.eras.length} era${g.eras.length===1?"":"s"}${state.colorNames&&state.colorNames[g.key]?` · ${esc(names.join(", "))}`:""}</span></span>
+      <span class="btns"><button type="button" class="btn sm" data-rmove="-1" data-k="${g.key}" ${i===0?"disabled":""} aria-label="Move up">↑</button><button type="button" class="btn sm" data-rmove="1" data-k="${g.key}" ${i===gs.length-1?"disabled":""} aria-label="Move down">↓</button></span></div>`; }).join("");
+}
+$("rowOrder").addEventListener("click",e=>{
+  const b=e.target.closest("button[data-rmove]"); if(!b) return;
+  const gs=eraGroupOrder(), i=gs.findIndex(g=>g.key===b.dataset.k), j=i+(+b.dataset.rmove);
+  if(i<0||j<0||j>=gs.length) return;
+  [gs[i],gs[j]]=[gs[j],gs[i]];
+  gs.forEach((g,n)=>g.eras.forEach(er=>er.level=n));
+  if(!state.sample) save(); render(); renderEraList();
+});
+$("rowAuto").addEventListener("click",()=>{ (state.eras||[]).forEach(e=>delete e.level); if(!state.sample) save(); render(); renderEraList(); toast("Era rows are automatic again"); });
 function renderEraList(){
+  renderRowOrder();
   const list=sortedEras();
   $("eraList").innerHTML = list.length ? list.map(e=>`<div class="era-row" style="${eraVars(e)}"><i></i><span><b>${esc(e.name)}</b><span class="d">${esc(fmtSpan(e))} · ${eraYears(e)}</span></span>
     <span class="btns"><button type="button" class="btn sm" data-eact="show" data-id="${e.id}">Show</button><button type="button" class="btn sm" data-eact="edit" data-id="${e.id}">Edit</button><button type="button" class="btn sm danger" data-eact="del" data-id="${e.id}">Delete</button></span></div>`).join("")
