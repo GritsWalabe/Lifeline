@@ -1417,16 +1417,36 @@ function layoutTrack(keepTime){
   zoomMin=Math.max(3,Math.min(fit,80)); zoomMax=2400;
   if(ppy==null) ppy=Math.min(420,Math.max(fit,vw/14));
   ppy=clamp(ppy,zoomMin,zoomMax);
-  // Era name rows across the top. An era goes on the first row where its whole label fits
-  // (the band's width, or the name's width if that is longer); overlapping eras stack one above the other.
+  // Era name rows across the top. Eras of the same color stay together on one row, in date order
+  // (a job ending the month the next one starts still counts as back to back); a second row of that
+  // color is used only when two of them really overlap. A name too long for its stretch is shortened
+  // with "…" instead of being pushed to its own row. Different colors share a row where there's room.
+  const MONTH=1/12+1e-6, groups=new Map();
+  eras.forEach(e=>{ const k=String(e.color||"").toUpperCase(); if(!groups.has(k)) groups.set(k,[]); groups.get(k).push(e); });
+  const units=[];
+  for(const list of groups.values()){
+    const lanes=[];
+    [...list].sort((p,q)=>eraStart(p)-eraStart(q)||eraEnd(q)-eraEnd(p)).forEach(e=>{
+      let ln=lanes.find(l=>eraStart(e)>=eraEnd(l[l.length-1])-MONTH);
+      if(!ln){ ln=[]; lanes.push(ln); }
+      ln.push(e);
+    });
+    lanes.forEach(ln=>{
+      const iv=ln.map((e,i)=>{
+        const a=M+(eraStart(e)-y0)*ppy, b=M+(eraEnd(e)-y0)*ppy, w=Math.max(4,b-a), textW=labelWidth(e.name);
+        const next=ln[i+1], room = next ? M+(eraStart(next)-y0)*ppy - a - 3 : Infinity;
+        const lw=Math.max(4, Math.min(Math.max(w,textW), room));
+        e._lw=lw; e._showDate = lw >= textW + dateWidth(fmtSpan(e)) + 6;
+        return [a,a+lw];
+      });
+      units.push({eras:ln, iv, first:eraStart(ln[0])});
+    });
+  }
   const eraRows=[];
-  eras.forEach(e=>{
-    const a=M+(eraStart(e)-y0)*ppy, b=M+(eraEnd(e)-y0)*ppy;
-    const textW=labelWidth(e.name), w=Math.max(4,b-a), lw=Math.max(w,textW);
-    e._showDate = w >= textW + dateWidth(fmtSpan(e)) + 6;
-    let r=eraRows.findIndex(row=>row.every(([p,q])=>a>=q+4||a+lw<=p-4));
+  units.sort((p,q)=>p.first-q.first).forEach(u=>{
+    let r=eraRows.findIndex(row=>u.iv.every(([a,b])=>row.every(([p,q])=>a>=q+4||b<=p-4)));
     if(r<0){ r=eraRows.length; eraRows.push([]); }
-    eraRows[r].push([a,a+lw]); e._row=r; e._lw=lw;
+    eraRows[r].push(...u.iv); u.eras.forEach(e=>{ e._row=r; });
   });
   const ER=eraRows.length, ERH=26, ETOP=10, ERAH = ER ? ETOP+ER*ERH+6 : 0, PAD=(narrow?52:70)+ERAH;
   const W=Math.round(2*M+span*ppy), axisY=PAD+CH+(L-1)*PITCH+GAP, H=2*axisY-ERAH;
